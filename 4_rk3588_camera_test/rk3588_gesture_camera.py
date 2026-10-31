@@ -7,9 +7,10 @@ RK3588 板端 USB Camera 即時手勢辨識 (1~5)
   1. Console 純文字儀表板模式 (無外接螢幕 / SSH 連線，自動偵測或 --headless)
   2. GUI 視窗模式 (外接螢幕 / 桌面環境)
 
-依賴套件：
-  - rknn-toolkit-lite2 (可使用本目錄下 rknn_toolkit_lite2-2.3.2-*.whl 安裝)
-  - python3-opencv, python3-numpy
+特性：
+  - 具備「無手勢自動判定與機率歸零」機制：
+    當未辨識到手勢或信心度不足時，辨識結果顯示為「None (未偵測到手勢)」，
+    且所有類別的機率分布一律歸零 (0.0%)！
 
 使用方式：
   python3 rk3588_gesture_camera.py --model gesture_mobilenet_v2.rknn --camera 0
@@ -53,7 +54,7 @@ def render_ascii_bar(prob, length=20):
     return f"[{bar}]"
 
 
-def print_console_dashboard(pred_label, confidence, infer_ms, fps, labels, avg_probs, top1_idx, camera_id):
+def print_console_dashboard(pred_label, confidence, infer_ms, fps, labels, display_probs, top1_idx, camera_id, is_detected):
     """在 Linux Console / 終端機上原地刷新顯示豐富手勢狀態"""
     # ANSI Escape: \033[H (移動游標到左上角), \033[J (清除游標後內容)
     output = []
@@ -62,17 +63,17 @@ def print_console_dashboard(pred_label, confidence, infer_ms, fps, labels, avg_p
     output.append(f" 攝影機設備 : /dev/video{camera_id} | 運算核心: RK3588 NPU_CORE_0")
     output.append(f" NPU 推論耗時: {infer_ms:5.2f} ms     | 系統幀率: {fps:5.1f} FPS")
     
-    if confidence >= 0.50:
+    if is_detected:
         output.append(f" 當前判定手勢: \033[1;32m【 手勢 {pred_label} 】\033[0m (信心度: {confidence*100:5.1f}%)")
     else:
-        output.append(f" 當前判定手勢: \033[1;33m【 辨識中 / 不確定 】\033[0m (最高: 手勢 {pred_label} {confidence*100:5.1f}%)")
+        output.append(f" 當前判定手勢: \033[1;30m【 未偵測到手勢 (None) 】\033[0m (辨識機率:   0.0%)")
     
     output.append("------------------------------------------------------------------")
     output.append(" 類別機率分布 (1 ~ 5):")
     for i, cls_name in enumerate(labels):
-        p = float(avg_probs[i])
+        p = float(display_probs[i])
         bar_str = render_ascii_bar(p, length=24)
-        if i == top1_idx and p >= 0.50:
+        if is_detected and i == top1_idx:
             # 高亮顯示當前判定類別
             output.append(f"   \033[1;32m手勢 [{cls_name}]\033[0m : {bar_str}  {p*100:5.1f}%  \033[1;32m<-- 偵測中\033[0m")
         else:
@@ -92,7 +93,8 @@ def main():
     parser.add_argument("--img-size", type=int, default=224, help="Model input size (default: 224)")
     parser.add_argument("--roi-size", type=int, default=300, help="Screen ROI box size (default: 300)")
     parser.add_argument("--smooth-window", type=int, default=5, help="Temporal smoothing frame window (default: 5)")
-    parser.add_argument("--conf-thres", type=float, default=0.50, help="Confidence threshold to display prediction")
+    parser.add_argument("--conf-thres", type=float, default=0.70, help="Confidence threshold to declare valid gesture (default: 0.70)")
+    parser.add_argument("--margin-thres", type=float, default=0.20, help="Top1 vs Top2 probability margin threshold (default: 0.20)")
     parser.add_argument("--headless", action="store_true", help="Force headless console mode (do not open GUI window)")
     parser.add_argument("--line-mode", action="store_true", help="Print single-line streaming logs instead of dashboard")
     args = parser.parse_args()
@@ -180,9 +182,31 @@ def main():
 
             # 多幀移動平均平滑
             avg_probs = np.mean(prob_history, axis=0)
-            top1_idx = int(np.argmax(avg_probs))
-            confidence = float(avg_probs[top1_idx])
-            pred_label = labels[top1_idx] if confidence >= args.conf_thres else "Uncertain"
+            sorted_indices = np.argsort(avg_probs)
+            top1_idx = int(sorted_indices[-1])
+            top2_idx = int(sorted_indices[-2]) if len(sorted_indices) > 1 else -1
+
+            top1_prob = float(avg_probs[top1_idx])
+            top2_prob = float(avg_probs[top2_idx]) if top2_idx >= 0 else 0.0
+            margin = top1_prob - top2_prob
+
+            # -------------------------------------------------------------
+            # 【無手勢判斷與機率歸零邏輯】
+            # 當滿足下列任一條件時，判定為「未偵測到手勢」：
+            #   1. 最高信心度低於門檻 (top1_prob < conf_thres)
+            #   2. 第一名與第二名差距過小 (margin < margin_thres，代表機率均勻發散無明確手勢)
+            # 判定為未偵測到時：標籤設為 "None"，顯示信心度為 0.0%，且所有類別機率強制歸零！
+            # -------------------------------------------------------------
+            is_detected = (top1_prob >= args.conf_thres) and (margin >= args.margin_thres)
+
+            if is_detected:
+                pred_label = labels[top1_idx]
+                confidence = top1_prob
+                display_probs = avg_probs
+            else:
+                pred_label = "None"
+                confidence = 0.0
+                display_probs = np.zeros_like(avg_probs)
 
             now = time.time()
             fps = 1.0 / max(1e-6, (now - prev_time))
@@ -192,30 +216,30 @@ def main():
             if not has_display or args.headless:
                 if args.line_mode:
                     # 單行流式 log 輸出
-                    sys.stdout.write(f"\r[NPU {infer_ms:5.2f}ms | {fps:4.1f} FPS] 手勢: {pred_label:^3} ({confidence*100:5.1f}%) | 分布: " +
-                                     " ".join([f"{labels[i]}:{float(avg_probs[i])*100:.0f}%" for i in range(len(labels))]))
+                    sys.stdout.write(f"\r[NPU {infer_ms:5.2f}ms | {fps:4.1f} FPS] 手勢: {pred_label:^4} ({confidence*100:5.1f}%) | 分布: " +
+                                     " ".join([f"{labels[i]}:{float(display_probs[i])*100:.0f}%" for i in range(len(labels))]))
                     sys.stdout.flush()
                 else:
-                    # 儀表板模式 (節流為每秒約 10~15 次更新，避免 Console 閃爍)
+                    # 儀表板模式 (節流為每秒約 12 次更新，避免 Console 閃爍)
                     if now - last_console_print >= 0.08:
-                        print_console_dashboard(pred_label, confidence, infer_ms, fps, labels, avg_probs, top1_idx, args.camera)
+                        print_console_dashboard(pred_label, confidence, infer_ms, fps, labels, display_probs, top1_idx, args.camera, is_detected)
                         last_console_print = now
                 continue
 
             # 若有外接螢幕 (GUI 視窗模式)
-            box_color = (0, 255, 0) if confidence >= args.conf_thres else (0, 165, 255)
+            box_color = (0, 255, 0) if is_detected else (80, 80, 80)
             cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
-            title_text = f"Gesture: {pred_label} ({confidence*100:.1f}%)"
+            title_text = f"Gesture: {pred_label} ({confidence*100:.1f}%)" if is_detected else "Gesture: None (0.0%)"
             cv2.putText(frame, title_text, (x1, y1 - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.85, box_color, 2)
             perf_text = f"RK3588 NPU: {infer_ms:.2f} ms | FPS: {fps:.1f}"
             cv2.putText(frame, perf_text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
 
             for i, cls_name in enumerate(labels):
-                p = float(avg_probs[i])
+                p = float(display_probs[i])
                 bar_w = int(p * 120)
                 by = 70 + i * 30
                 cv2.putText(frame, f"[{cls_name}]:", (15, by), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-                cv2.rectangle(frame, (65, by - 14), (65 + bar_w, by + 2), (0, 200, 0) if i == top1_idx else (100, 100, 100), -1)
+                cv2.rectangle(frame, (65, by - 14), (65 + bar_w, by + 2), (0, 200, 0) if (is_detected and i == top1_idx) else (50, 50, 50), -1)
                 cv2.putText(frame, f"{p*100:.0f}%", (195, by), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
             cv2.imshow("RK3588 MobileNetV2 Gesture Recognition (1-5)", frame)
