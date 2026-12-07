@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-手勢 1~5 資料集採集工具 (USB Camera)
-===================================
-操作說明：
-  1. 啟動後畫面中央會出現一個綠色的 ROI (Region of Interest) 方框。
-  2. 將手放在綠色方框內，比出 1 ~ 5 的手勢。
-  3. 按下鍵盤數字鍵 '1' ~ '5'：單張拍照並存入對應資料夾 (dataset/1 ~ dataset/5)。
-  4. 按下 'a' 鍵：切換「連續自動連拍模式」（搭配數字鍵選擇目前要連拍的類別）。
-  5. 按下 'q' 或 ESC 鍵：結束程式並打包成 dataset.zip（方便直接上傳 Google Colab）。
+Hand Gesture (1~5) Dataset Collection Tool (USB Camera)
+=======================================================
+Instructions:
+1. A green ROI (Region of Interest) box will appear in the center of the screen upon launch.
+2. Place your hand inside the green box and make a gesture from 1 to 5.
+3. Press number keys '1' ~ '5': Capture a single image and save it to the corresponding folder (dataset/1 ~ dataset/5).
+4. Press 'a' key: Toggle "Continuous Auto-Capture Mode" (use number keys to select the target class).
+5. Press 'q' or ESC key: Exit the program and package the dataset into dataset.zip (ready for Google Colab upload).
 """
 
 import os
@@ -38,7 +38,7 @@ def count_images(base_dir):
 
 
 def zip_dataset(base_dir, zip_path):
-    print(f"\n[INFO] 正在將資料集打包為 {zip_path} ...")
+    print(f"\n[INFO] Packaging dataset into {zip_path} ...")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, _, files in os.walk(base_dir):
             for file in files:
@@ -46,7 +46,7 @@ def zip_dataset(base_dir, zip_path):
                     full_path = os.path.join(root, file)
                     rel_path = os.path.relpath(full_path, os.path.dirname(base_dir))
                     zf.write(full_path, rel_path)
-    print(f"[INFO] 打包完成！請將 {zip_path} 上傳至 Google Colab 進行訓練。")
+    print(f"[INFO] Packaging complete! Please upload {zip_path} to Google Colab for training.")
 
 
 def main():
@@ -61,7 +61,7 @@ def main():
 
     cap = cv2.VideoCapture(args.camera)
     if not cap.isOpened():
-        print(f"[ERROR] 無法開啟攝影機 (device={args.camera})，請確認 USB Camera 是否連接！")
+        print(f"[ERROR] Unable to open camera (device={args.camera}). Please check if the USB Camera is connected!")
         sys.exit(1)
 
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -70,37 +70,37 @@ def main():
     auto_mode = False
     current_cls = "1"
     last_save_time = 0.0
-    save_interval = 0.15  # 連拍間隔 0.15 秒
+    save_interval = 0.15  # Auto-capture interval: 0.15 seconds
 
     print("====================================================")
-    print(" 手勢 1~5 資料集採集工具已啟動")
-    print(" - 按數字鍵 '1' ~ '5' : 切換手勢類別並儲存一張影像")
-    print(" - 按 'a' 鍵          : 開啟/關閉「自動連拍模式」")
-    print(" - 按 'z' 鍵          : 立即打包 dataset.zip")
-    print(" - 按 'q' 或 ESC      : 離開程式")
+    print(" Hand Gesture (1~5) Dataset Collection Tool Started")
+    print(" - Press '1' ~ '5'    : Switch gesture class and capture one image")
+    print(" - Press 'a'          : Toggle 'Auto-Capture Mode'")
+    print(" - Press 'z'          : Package dataset.zip immediately")
+    print(" - Press 'q' or ESC   : Exit program")
     print("====================================================")
 
     while True:
         ret, frame = cap.read()
         if not ret:
-            print("[WARN] 無法讀取畫面")
+            print("[WARN] Failed to read frame from camera")
             break
 
-        # 鏡像翻轉讓操作更直覺
+        # Mirror flip for more intuitive operation
         frame = cv2.flip(frame, 1)
         h, w, _ = frame.shape
 
-        # 計算中央 ROI 方框座標
+        # Calculate center ROI box coordinates
         roi_s = min(args.roi_size, h - 40, w - 40)
         x1 = (w - roi_s) // 2
         y1 = (h - roi_s) // 2
         x2 = x1 + roi_s
         y2 = y1 + roi_s
 
-        # 擷取純淨 ROI 影像 (不包含畫框文字)
+        # Extract clean ROI image (without bounding box or overlay text)
         roi_img = frame[y1:y2, x1:x2].copy()
 
-        # 自動連拍儲存
+        # Auto-capture saving
         now = time.time()
         if auto_mode and (now - last_save_time >= save_interval):
             resized = cv2.resize(roi_img, (args.img_size, args.img_size))
@@ -109,7 +109,7 @@ def main():
             cv2.imwrite(save_path, resized)
             last_save_time = now
 
-        # 繪製 UI 介面
+        # Draw UI overlay
         counts = count_images(args.out_dir)
         box_color = (0, 0, 255) if auto_mode else (0, 255, 0)
         cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
@@ -135,7 +135,7 @@ def main():
                 print(f"[SAVED] {save_path}")
         elif key == ord("a"):
             auto_mode = not auto_mode
-            print(f"[INFO] 自動連拍模式: {'開啟' if auto_mode else '關閉'} (目前類別: {current_cls})")
+            print(f"[INFO] Auto-Capture Mode: {'ON' if auto_mode else 'OFF'} (Current Class: {current_cls})")
         elif key == ord("z"):
             zip_dataset(args.out_dir, "dataset.zip")
         elif key == ord("q") or key == 27:
@@ -151,4 +151,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
